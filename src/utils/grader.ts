@@ -6,55 +6,59 @@ import {
   WordGradeResult,
 } from '../types/vocab';
 
-/**
- * Common Chinese semantic equivalence clusters for local fallback grading
- * so users can express the same meaning in different words without an API key.
- */
 const SEMANTIC_CLUSTERS: string[][] = [
-  ['放弃', '舍弃', '丢弃', '弃用', '抛弃', '遗弃', '离弃', '摒弃', '甩掉'],
+  ['放弃', '舍弃', '丢弃', '弃用', '抛弃', '遗弃', '离弃', '摒弃'],
   ['放纵', '沉溺', '纵情', '放任', '无拘无束', '狂热', '沉迷'],
-  ['抽象', '深奥', '理论', '不具体', '概念化'],
+  ['散发', '流露', '发出', '辐射', '发散', '伸展', '发射', '传播', '广播', '释放'],
+  ['容光焕发', '灿烂', '光芒四射', '明亮', '耀眼', '辐射'],
+  ['根本', '彻底', '激进', '基本', '完全'],
+  ['抽象', '深奥', '理论', '不具体'],
   ['摘要', '梗概', '总结', '概括', '提要', '大意'],
   ['提取', '抽取', '摘录', '提炼', '取出'],
   ['容纳', '装下', '容得下', '盛放'],
   ['住处', '住宿', '膳宿', '寄宿', '落脚', '食宿'],
   ['适应', '顺应', '调整', '调解', '习惯'],
   ['迁就', '迎合', '顺从', '照顾'],
-  ['积累', '积聚', '堆积', '聚集', '收集', '累积', '累计', '逐渐增加', '增加'],
+  ['积累', '积聚', '堆积', '聚集', '收集', '累积', '累计', '增加'],
   ['承认', '认可', '公认', '认出', '接受'],
   ['收到', '收件', '回执', '确认收到', '告知收到'],
   ['感谢', '致谢', '感激', '谢意'],
   ['获得', '取得', '得到', '拿到', '获取', '习得', '学到', '养成', '收购', '达到'],
-  ['后天', '习得', '学来'],
   ['改编', '改写', '修改', '改动'],
   ['足够', '充分', '充足', '够用', '满足'],
   ['胜任', '有能力', '合乎需要', '称职'],
   ['不足', '不够', '不充分', '缺乏'],
   ['提倡', '拥护', '主张', '支持', '倡导', '捍卫', '促进', '推动'],
-  ['律师', '辩护', '辩护人'],
-  ['反调', '唱反调', '故意反对'],
   ['富裕', '富足', '富有', '有钱', '繁荣', '宽裕'],
   ['加重', '恶化', '加剧', '更严重', '变糟'],
   ['激怒', '惹恼', '恼怒', '生气', '烦躁'],
   ['分配', '拨出', '划拨', '分发', '指派', '拨款', '配给', '分派'],
   ['欣赏', '珍视', '珍惜', '赞赏'],
   ['理解', '意识到', '明白', '体会'],
-  ['增值', '升值', '涨价'],
   ['模棱两可', '含糊', '模糊', '不清', '晦涩', '歧义'],
 ];
 
-function normalizeText(text: string): string {
+/** Strip domain tags like [物] and parenthetical notes like (光、辐射等) */
+function stripAnnotations(text: string): string {
   return text
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[（(][^）)]*[）)]/g, ' ')
+    .replace(/\.{2,}|…+/g, ' ')
+    .trim();
+}
+
+function normalizeText(text: string): string {
+  return stripAnnotations(text)
     .toLowerCase()
-    .replace(/[（）()【】[\]《》“”"'’‘·…\.。，,、；;:：！？!?~\-—_]/g, ' ')
-    .replace(/(的|地|得|了|着|过|使|让|把|向|给|于|对|被|为|去|来|做|进行|表示)/g, '')
+    .replace(/[【】《》“”"'’‘·\.。，,、；;:：！？!?~\-—_]/g, ' ')
+    .replace(/(的|地|得|了|着|过|使|让|把|向|给|于|对|被|为|去|来|做|进行|表示|某人|某事|某物)/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 function splitTokens(text: string): string[] {
-  return text
-    .split(/[；;,，、/|\n]+/)
+  return stripAnnotations(text)
+    .split(/[；;,，、/|\n\s]+/)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -86,27 +90,27 @@ function isPhraseSemanticallyMatched(userToken: string, targetDef: string): bool
   const t = normalizeText(targetDef);
   if (!u || !t) return false;
 
-  // Direct substring match
   if (u.includes(t) || t.includes(u)) return true;
 
-  // Split target sub-synonyms (e.g. "抛弃，遗弃")
   const subTargets = splitTokens(targetDef).map(normalizeText).filter(Boolean);
   for (const st of subTargets) {
     if (!st) continue;
     if (u.includes(st) || st.includes(u)) return true;
     if (sameSemanticCluster(u, st)) return true;
 
-    // Character overlap check for short Chinese meanings (2-4 chars)
     const uChars = new Set(u.replace(/\s+/g, '').split(''));
     const tChars = new Set(st.replace(/\s+/g, '').split(''));
     let common = 0;
     tChars.forEach((c) => {
       if (uChars.has(c)) common++;
     });
-    const overlapRatio = common / Math.max(Math.min(uChars.size, tChars.size), 1);
-    if (overlapRatio >= 0.6 && common >= 2) return true;
+    const minLen = Math.max(Math.min(uChars.size, tChars.size), 1);
+    const overlapRatio = common / minLen;
+    // Relaxed character overlap: 1 shared char for 1-2 char core meanings, or >=50% overlap
+    if ((minLen <= 2 && common >= 1 && overlapRatio >= 0.5) || (overlapRatio >= 0.5 && common >= 2)) {
+      return true;
+    }
 
-    // Bigram Dice similarity
     const uBi = getBigrams(u);
     const tBi = getBigrams(st);
     let biCommon = 0;
@@ -114,7 +118,7 @@ function isPhraseSemanticallyMatched(userToken: string, targetDef: string): bool
       if (uBi.has(b)) biCommon++;
     });
     const dice = (2 * biCommon) / Math.max(uBi.size + tBi.size, 1);
-    if (dice >= 0.45) return true;
+    if (dice >= 0.4) return true;
   }
 
   return sameSemanticCluster(u, t);
@@ -145,9 +149,11 @@ function gradeMeaningGroupLocal(
   const missing: string[] = [];
 
   for (const def of definitions) {
+    const cleanDef = stripAnnotations(def);
+    if (!cleanDef) continue;
     const matched =
-      isPhraseSemanticallyMatched(trimmed, def) ||
-      userTokens.some((tok) => isPhraseSemanticallyMatched(tok, def));
+      isPhraseSemanticallyMatched(trimmed, cleanDef) ||
+      userTokens.some((tok) => isPhraseSemanticallyMatched(tok, cleanDef));
     if (!matched) {
       missing.push(def);
     }
@@ -160,9 +166,7 @@ function gradeMeaningGroupLocal(
     userInput,
     expected,
     isCorrect,
-    feedback: isCorrect
-      ? '语义覆盖完整'
-      : `漏答或偏差：${missing.join('；')}`,
+    feedback: isCorrect ? '语义覆盖完整' : `漏答或偏差：${missing.join('；')}`,
     missingParts: missing,
   };
 }
@@ -185,61 +189,66 @@ function gradeSingleItemLocal(
     };
   }
 
-  // For derivatives/synonyms/phrases with multiple semicolon-separated parts,
-  // check if user got the main meaning(s) — require at least 1 core meaning match,
-  // or all if separated by semicolon and <= 2 distinct parts.
-  const expectedParts = expected.split(/[；;]/).map((s) => s.trim()).filter(Boolean);
+  const expectedParts = stripAnnotations(expected)
+    .split(/[；;,，]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
   const userTokens = splitTokens(trimmed);
 
-  const matchedCount = expectedParts.filter(
+  // Matching any core meaning of a derivative/synonym/phrase passes cleanly
+  const matchedAny = expectedParts.some(
     (part) =>
       isPhraseSemanticallyMatched(trimmed, part) ||
       userTokens.some((tok) => isPhraseSemanticallyMatched(tok, part))
-  ).length;
-
-  const isCorrect = matchedCount >= 1 && (expectedParts.length <= 1 || matchedCount >= Math.ceil(expectedParts.length * 0.5));
+  );
 
   return {
     key,
     label,
     userInput,
     expected,
-    isCorrect,
-    feedback: isCorrect ? '语义匹配正确' : '释义不准确或遗漏关键义项',
+    isCorrect: matchedAny,
+    feedback: matchedAny ? '语义匹配正确' : '释义不准确或偏差较大',
   };
 }
 
-export function gradeWordLocally(word: VocabWord, answers: Stage1Answers): WordGradeResult {
-  const meaningResults = word.meanings.map((m, idx) =>
-    gradeMeaningGroupLocal(m.pos, m.definitions, answers.meanings[String(idx)] || '', `m-${idx}`)
-  );
+export function gradeWordLocally(
+  word: VocabWord,
+  answers: Stage1Answers,
+  skipKeys: Set<string> = new Set()
+): WordGradeResult {
+  const meaningResults = word.meanings
+    .map((m, idx) => ({ m, idx, key: `m-${idx}` }))
+    .filter(({ key }) => !skipKeys.has(key))
+    .map(({ m, idx, key }) =>
+      gradeMeaningGroupLocal(m.pos, m.definitions, answers.meanings[String(idx)] || '', key)
+    );
 
-  const derivativeResults = word.derivatives.map((d, idx) =>
-    gradeSingleItemLocal(
-      `d-${idx}`,
-      `${d.word}${d.pos ? ` (${d.pos})` : ''}`,
-      d.meaning,
-      answers.derivatives[String(idx)] || ''
-    )
-  );
+  const derivativeResults = word.derivatives
+    .map((d, idx) => ({ d, idx, key: `d-${idx}` }))
+    .filter(({ key }) => !skipKeys.has(key))
+    .map(({ d, idx, key }) =>
+      gradeSingleItemLocal(
+        key,
+        `${d.word}${d.pos ? ` (${d.pos})` : ''}`,
+        d.meaning,
+        answers.derivatives[String(idx)] || ''
+      )
+    );
 
-  const synonymResults = word.synonyms.map((s, idx) =>
-    gradeSingleItemLocal(
-      `s-${idx}`,
-      s.word,
-      s.meaning,
-      answers.synonyms[String(idx)] || ''
-    )
-  );
+  const synonymResults = word.synonyms
+    .map((s, idx) => ({ s, idx, key: `s-${idx}` }))
+    .filter(({ key }) => !skipKeys.has(key))
+    .map(({ s, idx, key }) =>
+      gradeSingleItemLocal(key, s.word, s.meaning, answers.synonyms[String(idx)] || '')
+    );
 
-  const phraseResults = word.phrases.map((p, idx) =>
-    gradeSingleItemLocal(
-      `p-${idx}`,
-      p.phrase,
-      p.meaning,
-      answers.phrases[String(idx)] || ''
-    )
-  );
+  const phraseResults = word.phrases
+    .map((p, idx) => ({ p, idx, key: `p-${idx}` }))
+    .filter(({ key }) => !skipKeys.has(key))
+    .map(({ p, idx, key }) =>
+      gradeSingleItemLocal(key, p.phrase, p.meaning, answers.phrases[String(idx)] || '')
+    );
 
   const allItems = [
     ...meaningResults,
@@ -267,59 +276,74 @@ export function gradeWordLocally(word: VocabWord, answers: Stage1Answers): WordG
 
 /**
  * Semantic grading using an OpenAI-compatible LLM endpoint.
- * Falls back gracefully to local grader if disabled or if network/API fails.
+ * Only grades active (unpassed) items to save tokens & latency.
  */
 export async function gradeWord(
   word: VocabWord,
   answers: Stage1Answers,
-  llmConfig: LlmConfig
+  llmConfig: LlmConfig,
+  skipKeys: Set<string> = new Set()
 ): Promise<WordGradeResult> {
   if (!llmConfig.enabled || !llmConfig.apiKey.trim() || !llmConfig.baseUrl.trim()) {
-    return gradeWordLocally(word, answers);
+    return gradeWordLocally(word, answers, skipKeys);
   }
 
   try {
     const itemsToGrade = [
-      ...word.meanings.map((m, idx) => ({
-        key: `m-${idx}`,
-        type: 'meaning',
-        label: `${m.pos} 释义`,
-        expected: m.definitions.join('；'),
-        userInput: (answers.meanings[String(idx)] || '').trim(),
-        requireAllMeanings: true,
-      })),
-      ...word.derivatives.map((d, idx) => ({
-        key: `d-${idx}`,
-        type: 'derivative',
-        label: `${d.word}${d.pos ? ` (${d.pos})` : ''}`,
-        expected: d.meaning,
-        userInput: (answers.derivatives[String(idx)] || '').trim(),
-        requireAllMeanings: false,
-      })),
-      ...word.synonyms.map((s, idx) => ({
-        key: `s-${idx}`,
-        type: 'synonym',
-        label: s.word,
-        expected: s.meaning,
-        userInput: (answers.synonyms[String(idx)] || '').trim(),
-        requireAllMeanings: false,
-      })),
-      ...word.phrases.map((p, idx) => ({
-        key: `p-${idx}`,
-        type: 'phrase',
-        label: p.phrase,
-        expected: p.meaning,
-        userInput: (answers.phrases[String(idx)] || '').trim(),
-        requireAllMeanings: false,
-      })),
+      ...word.meanings
+        .map((m, idx) => ({
+          key: `m-${idx}`,
+          type: 'meaning',
+          label: `${m.pos} 释义`,
+          expected: m.definitions.join('；'),
+          userInput: (answers.meanings[String(idx)] || '').trim(),
+          requireAllMeanings: true,
+        }))
+        .filter((i) => !skipKeys.has(i.key)),
+      ...word.derivatives
+        .map((d, idx) => ({
+          key: `d-${idx}`,
+          type: 'derivative',
+          label: `${d.word}${d.pos ? ` (${d.pos})` : ''}`,
+          expected: d.meaning,
+          userInput: (answers.derivatives[String(idx)] || '').trim(),
+          requireAllMeanings: false,
+        }))
+        .filter((i) => !skipKeys.has(i.key)),
+      ...word.synonyms
+        .map((s, idx) => ({
+          key: `s-${idx}`,
+          type: 'synonym',
+          label: s.word,
+          expected: s.meaning,
+          userInput: (answers.synonyms[String(idx)] || '').trim(),
+          requireAllMeanings: false,
+        }))
+        .filter((i) => !skipKeys.has(i.key)),
+      ...word.phrases
+        .map((p, idx) => ({
+          key: `p-${idx}`,
+          type: 'phrase',
+          label: p.phrase,
+          expected: p.meaning,
+          userInput: (answers.phrases[String(idx)] || '').trim(),
+          requireAllMeanings: false,
+        }))
+        .filter((i) => !skipKeys.has(i.key)),
     ];
 
-    const systemPrompt = `你是考研英语词汇语义判分助手。用户正在默写单词 "${word.word}" 的全量释义。
-判分规则：
-1. 不要求字面完全一致，只要表达的核心中文含义与标准释义语义等价即判为正确（isCorrect: true）。
-2. 对于 requireAllMeanings 为 true 的主词性释义，用户必须覆盖该词性下的全部不同核心义项（同义词并列如"抛弃，遗弃"算同一个核心义项，只需写出其一；分号隔开的不同义项则都需覆盖），遗漏任意核心义项则判 false 并在 feedback 中指出漏了什么。
-3. 未填写（空字符串）一律判 false。
-4. 只返回严格 JSON，不要包含 Markdown 代码块，格式：
+    if (itemsToGrade.length === 0) {
+      return gradeWordLocally(word, answers, skipKeys);
+    }
+
+    const systemPrompt = `你是友好且专业的考研英语词汇语义判分助手。用户正在默写单词 "${word.word}" 的释义。
+判分原则（考研友好、宽容表达差异）：
+1. 不抠字眼！只要用户表达的核心中文含义与标准释义意思相近/语义等价，就判 true。
+2. 忽略标准释义中的学科标签（如 [物]、[化]）和括号补充说明（如 (光、辐射等)），用户不写这些也完全算对。
+3. 对于主词性释义（requireAllMeanings: true），若标准释义用分号隔开多个截然不同的核心义项，需基本覆盖这些核心义项；若同义近义并列（如"散发，流露"），写出其中一个即算覆盖。
+4. 对于派生词/同义词/词组（requireAllMeanings: false），只要答出其核心含义之一即判 true。
+5. 未填写（空字符串）一律判 false。
+6. 只返回严格 JSON，不要包含 Markdown 代码块：
 {"results":[{"key":"m-0","isCorrect":true,"feedback":"简短中文反馈"}]}`;
 
     const endpoint = `${llmConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`;
@@ -354,10 +378,7 @@ export async function gradeWord(
 
     const resultMap = new Map(parsed.results.map((r) => [r.key, r]));
 
-    const mapResults = (
-      items: typeof itemsToGrade,
-      type: string
-    ): ItemGradeResult[] =>
+    const mapResults = (items: typeof itemsToGrade, type: string): ItemGradeResult[] =>
       items
         .filter((i) => i.type === type)
         .map((i) => {
@@ -401,7 +422,6 @@ export async function gradeWord(
       phraseResults,
     };
   } catch {
-    // Fallback to local grader seamlessly
-    return gradeWordLocally(word, answers);
+    return gradeWordLocally(word, answers, skipKeys);
   }
 }

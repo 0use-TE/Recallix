@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Badge,
   Block,
   BlockTitle,
   Button,
@@ -10,7 +11,7 @@ import {
   Preloader,
   Progressbar,
 } from 'konsta/react';
-import { CheckCircle2, Volume2, XCircle } from 'lucide-react';
+import { Check, CheckCircle2, Volume2, XCircle } from 'lucide-react';
 import {
   AppSettings,
   ItemGradeResult,
@@ -39,6 +40,25 @@ const EMPTY_ANSWERS: Stage1Answers = {
   phrases: {},
 };
 
+function recomputeGradeSummary(res: WordGradeResult): WordGradeResult {
+  const allItems = [
+    ...res.meaningResults,
+    ...res.derivativeResults,
+    ...res.synonymResults,
+    ...res.phraseResults,
+  ];
+  const totalCount = allItems.length;
+  const correctCount = allItems.filter((i) => i.isCorrect).length;
+  const errorRate = totalCount > 0 ? (totalCount - correctCount) / totalCount : 0;
+  return {
+    ...res,
+    allCorrect: correctCount === totalCount,
+    correctCount,
+    totalCount,
+    errorRate,
+  };
+}
+
 export const Stage1Study: React.FC<Stage1StudyProps> = ({
   unit,
   initialPassedWordIds,
@@ -57,10 +77,13 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
     return unpassed.length > 0 ? [...initialPassedWordIds] : [];
   });
 
+  // Tracks already-mastered item keys per word so retries ONLY push missed items!
+  const [passedItemsByWord, setPassedItemsByWord] = useState<Record<string, string[]>>({});
+
   const [answers, setAnswers] = useState<Stage1Answers>(EMPTY_ANSWERS);
   const [gradeResult, setGradeResult] = useState<WordGradeResult | null>(null);
   const [isGrading, setIsGrading] = useState(false);
-  const [requeueInfo, setRequeueInfo] = useState<string | null>(null);
+  const [plannedOffset, setPlannedOffset] = useState<number>(0);
   const [attemptCounter, setAttemptCounter] = useState(0);
 
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -70,13 +93,64 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
   const passedCount = passedIds.length;
   const progressRatio = totalWords > 0 ? Math.min(1, passedCount / totalWords) : 0;
 
+  const alreadyPassedSet = useMemo(() => {
+    if (!currentWord) return new Set<string>();
+    return new Set(passedItemsByWord[currentWord.id] || []);
+  }, [currentWord, passedItemsByWord]);
+
+  const activeMeanings = useMemo(
+    () =>
+      currentWord
+        ? currentWord.meanings
+            .map((m, idx) => ({ m, idx, key: `m-${idx}` }))
+            .filter(({ key }) => !alreadyPassedSet.has(key))
+        : [],
+    [currentWord, alreadyPassedSet]
+  );
+
+  const activeDerivatives = useMemo(
+    () =>
+      currentWord
+        ? currentWord.derivatives
+            .map((d, idx) => ({ d, idx, key: `d-${idx}` }))
+            .filter(({ key }) => !alreadyPassedSet.has(key))
+        : [],
+    [currentWord, alreadyPassedSet]
+  );
+
+  const activeSynonyms = useMemo(
+    () =>
+      currentWord
+        ? currentWord.synonyms
+            .map((s, idx) => ({ s, idx, key: `s-${idx}` }))
+            .filter(({ key }) => !alreadyPassedSet.has(key))
+        : [],
+    [currentWord, alreadyPassedSet]
+  );
+
+  const activePhrases = useMemo(
+    () =>
+      currentWord
+        ? currentWord.phrases
+            .map((p, idx) => ({ p, idx, key: `p-${idx}` }))
+            .filter(({ key }) => !alreadyPassedSet.has(key))
+        : [],
+    [currentWord, alreadyPassedSet]
+  );
+
+  const activeTotalCount =
+    activeMeanings.length +
+    activeDerivatives.length +
+    activeSynonyms.length +
+    activePhrases.length;
+
   useEffect(() => {
     if (currentWord && settings.autoPlayAudio) {
       speakWord(currentWord.word, settings.accent);
     }
     setAnswers(EMPTY_ANSWERS);
     setGradeResult(null);
-    setRequeueInfo(null);
+    setPlannedOffset(0);
   }, [currentWord?.id, attemptCounter, settings.autoPlayAudio, settings.accent]);
 
   const resultLookup = useMemo(() => {
@@ -130,30 +204,66 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
     setIsGrading(true);
 
     try {
-      const result = await gradeWord(currentWord, answers, settings.llm);
+      const result = await gradeWord(currentWord, answers, settings.llm, alreadyPassedSet);
       setGradeResult(result);
-      onWordResult(currentWord.id, result.allCorrect, result.errorRate);
 
       if (!result.allCorrect) {
         const remainingCount = queue.length - 1;
         const offset = computeRequeueOffset(result.errorRate, remainingCount);
-        const pct = Math.round(result.errorRate * 100);
-        setRequeueInfo(
-          remainingCount === 0
-            ? `错误率 ${pct}% · 即将立即重练`
-            : `错误率 ${pct}% · 已安排在 ${offset} 词后重练`
-        );
+        setPlannedOffset(offset);
       } else {
-        setRequeueInfo(null);
+        setPlannedOffset(0);
       }
     } finally {
       setIsGrading(false);
     }
   };
 
+  /** Allow user to manually mark a falsely-rejected answer as correct */
+  const handleManualOverride = (key: string) => {
+    if (!gradeResult) return;
+    const flip = (items: ItemGradeResult[]) =>
+      items.map((item) =>
+        item.key === key
+          ? { ...item, isCorrect: true, feedback: '已手动标为通过' }
+          : item
+      );
+
+    const updated = recomputeGradeSummary({
+      ...gradeResult,
+      meaningResults: flip(gradeResult.meaningResults),
+      derivativeResults: flip(gradeResult.derivativeResults),
+      synonymResults: flip(gradeResult.synonymResults),
+      phraseResults: flip(gradeResult.phraseResults),
+    });
+
+    setGradeResult(updated);
+    if (!updated.allCorrect) {
+      const remainingCount = queue.length - 1;
+      setPlannedOffset(computeRequeueOffset(updated.errorRate, remainingCount));
+    } else {
+      setPlannedOffset(0);
+    }
+  };
+
   const handleNext = () => {
     if (!gradeResult) return;
+
+    // Record final outcome to progress store
+    onWordResult(currentWord.id, gradeResult.allCorrect, gradeResult.errorRate);
+
+    // Collect newly passed item keys for this word
+    const newlyPassedKeys = [
+      ...gradeResult.meaningResults,
+      ...gradeResult.derivativeResults,
+      ...gradeResult.synonymResults,
+      ...gradeResult.phraseResults,
+    ]
+      .filter((r) => r.isCorrect)
+      .map((r) => r.key);
+
     const rest = queue.slice(1);
+
     if (gradeResult.allCorrect) {
       const nextPassed = passedIds.includes(currentWord.id)
         ? passedIds
@@ -161,15 +271,25 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
       setPassedIds(nextPassed);
       setQueue(rest);
     } else {
-      const offset = computeRequeueOffset(gradeResult.errorRate, rest.length);
+      // Save passed keys so next time ONLY missed items are pushed!
+      if (newlyPassedKeys.length > 0) {
+        setPassedItemsByWord((prev) => {
+          const existing = prev[currentWord.id] || [];
+          const merged = Array.from(new Set([...existing, ...newlyPassedKeys]));
+          return { ...prev, [currentWord.id]: merged };
+        });
+      }
+
+      const offset = Math.min(plannedOffset, rest.length);
       const nextQueue = [...rest];
       nextQueue.splice(offset, 0, currentWord);
       setQueue(nextQueue);
     }
+
     setAttemptCounter((c) => c + 1);
   };
 
-  const getItemMeta = (key: string) => {
+  const renderItemMeta = (key: string) => {
     const r = resultLookup.get(key);
     if (!r) return { error: undefined, info: undefined };
     if (r.isCorrect) {
@@ -179,10 +299,34 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
       };
     }
     return {
-      error: `✗ ${r.feedback || '有误或遗漏'} ｜ 标准：${r.expected}`,
+      error: (
+        <div className="space-y-1">
+          <div>
+            ✗ {r.feedback || '有误或遗漏'} ｜ 标准：{r.expected}
+          </div>
+          {r.userInput.trim() && (
+            <button
+              type="button"
+              onClick={() => handleManualOverride(key)}
+              className="inline-flex items-center gap-1 rounded-full bg-green-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-green-700 active:opacity-70"
+            >
+              <Check className="h-3 w-3" />
+              我意思对了，标为通过
+            </button>
+          )}
+        </div>
+      ),
       info: undefined,
     };
   };
+
+  const remainingQueueCount = queue.length - 1;
+  const requeueHint =
+    gradeResult && !gradeResult.allCorrect
+      ? remainingQueueCount === 0
+        ? `剩余 ${gradeResult.totalCount - gradeResult.correctCount} 项未过，即将单独重练这几项`
+        : `将在 ${plannedOffset} 个词后穿插重练，且仅推送本次答错的 ${gradeResult.totalCount - gradeResult.correctCount} 项`
+      : null;
 
   return (
     <>
@@ -198,59 +342,72 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
         </div>
 
         {/* Word Hero Block */}
-        <Block strong inset className="!my-3 flex items-center justify-between">
-          <div>
-            <div className="text-3xl font-bold tracking-tight">{currentWord.word}</div>
-            {currentWord.phonetic && (
-              <div className="mt-0.5 font-mono text-sm opacity-55">{currentWord.phonetic}</div>
-            )}
+        <Block strong inset className="!my-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-3xl font-bold tracking-tight">{currentWord.word}</div>
+              {currentWord.phonetic && (
+                <div className="mt-0.5 font-mono text-sm opacity-55">{currentWord.phonetic}</div>
+              )}
+            </div>
+            <Button
+              tonal
+              rounded
+              className="!w-auto !px-3"
+              onClick={() => speakWord(currentWord.word, settings.accent)}
+            >
+              <Volume2 className="h-5 w-5" />
+            </Button>
           </div>
-          <Button
-            tonal
-            rounded
-            className="!w-auto !px-3"
-            onClick={() => speakWord(currentWord.word, settings.accent)}
-          >
-            <Volume2 className="h-5 w-5" />
-          </Button>
+
+          {alreadyPassedSet.size > 0 && (
+            <div className="mt-2.5 flex items-center gap-2 border-t border-black/10 pt-2.5 text-xs">
+              <Badge colors={{ bg: 'bg-green-500' }}>错项定向重练</Badge>
+              <span className="opacity-65">
+                已掌握 {alreadyPassedSet.size} 项，本次仅需巩固剩余 {activeTotalCount} 项
+              </span>
+            </div>
+          )}
         </Block>
 
         <form ref={formRef} onSubmit={handleSubmit}>
           {/* 1. Meanings */}
-          <BlockTitle>全词性释义（多义项用逗号隔开）</BlockTitle>
-          <List strong inset>
-            {currentWord.meanings.map((m, idx) => {
-              const key = `m-${idx}`;
-              const meta = getItemMeta(key);
-              return (
-                <ListInput
-                  key={key}
-                  label={`${m.pos}（共 ${m.definitions.length} 项）`}
-                  type="text"
-                  disabled={Boolean(gradeResult)}
-                  value={answers.meanings[String(idx)] || ''}
-                  onChange={(e) =>
-                    setAnswers((prev) => ({
-                      ...prev,
-                      meanings: { ...prev.meanings, [String(idx)]: e.target.value },
-                    }))
-                  }
-                  placeholder={`输入全部 ${m.definitions.length} 个释义`}
-                  error={meta.error}
-                  info={meta.info}
-                />
-              );
-            })}
-          </List>
+          {activeMeanings.length > 0 && (
+            <>
+              <BlockTitle>全词性释义（多义项用逗号隔开）</BlockTitle>
+              <List strong inset>
+                {activeMeanings.map(({ m, idx, key }) => {
+                  const meta = renderItemMeta(key);
+                  return (
+                    <ListInput
+                      key={key}
+                      label={`${m.pos}（共 ${m.definitions.length} 项）`}
+                      type="text"
+                      disabled={Boolean(gradeResult)}
+                      value={answers.meanings[String(idx)] || ''}
+                      onChange={(e) =>
+                        setAnswers((prev) => ({
+                          ...prev,
+                          meanings: { ...prev.meanings, [String(idx)]: e.target.value },
+                        }))
+                      }
+                      placeholder={`输入全部 ${m.definitions.length} 个释义`}
+                      error={meta.error}
+                      info={meta.info}
+                    />
+                  );
+                })}
+              </List>
+            </>
+          )}
 
           {/* 2. Derivatives */}
-          {currentWord.derivatives.length > 0 && (
+          {activeDerivatives.length > 0 && (
             <>
               <BlockTitle>派生词释义</BlockTitle>
               <List strong inset>
-                {currentWord.derivatives.map((d, idx) => {
-                  const key = `d-${idx}`;
-                  const meta = getItemMeta(key);
+                {activeDerivatives.map(({ d, idx, key }) => {
+                  const meta = renderItemMeta(key);
                   return (
                     <ListInput
                       key={key}
@@ -275,13 +432,12 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
           )}
 
           {/* 3. Synonyms */}
-          {currentWord.synonyms.length > 0 && (
+          {activeSynonyms.length > 0 && (
             <>
               <BlockTitle>同义词释义</BlockTitle>
               <List strong inset>
-                {currentWord.synonyms.map((s, idx) => {
-                  const key = `s-${idx}`;
-                  const meta = getItemMeta(key);
+                {activeSynonyms.map(({ s, idx, key }) => {
+                  const meta = renderItemMeta(key);
                   return (
                     <ListInput
                       key={key}
@@ -306,13 +462,12 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
           )}
 
           {/* 4. Phrases */}
-          {currentWord.phrases.length > 0 && (
+          {activePhrases.length > 0 && (
             <>
               <BlockTitle>词组释义</BlockTitle>
               <List strong inset>
-                {currentWord.phrases.map((p, idx) => {
-                  const key = `p-${idx}`;
-                  const meta = getItemMeta(key);
+                {activePhrases.map(({ p, idx, key }) => {
+                  const meta = renderItemMeta(key);
                   return (
                     <ListInput
                       key={key}
@@ -353,14 +508,14 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
                   <div className="flex items-center justify-between font-semibold">
                     <span>
                       {gradeResult.allCorrect
-                        ? '全项通过，该词已过关'
-                        : `答对 ${gradeResult.correctCount}/${gradeResult.totalCount} 项`}
+                        ? '本词已全部过关'
+                        : `本次答对 ${gradeResult.correctCount}/${gradeResult.totalCount} 项`}
                     </span>
                     <span className="text-xs font-normal opacity-65">
                       {gradeResult.usedLlm ? 'AI 判分' : '本地语义判分'}
                     </span>
                   </div>
-                  {requeueInfo && <div className="mt-0.5 text-xs">{requeueInfo}</div>}
+                  {requeueHint && <div className="mt-0.5 text-xs">{requeueHint}</div>}
                 </div>
               </div>
             </Block>
@@ -396,7 +551,7 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
                   ? queue.length === 1
                     ? '完成阶段一'
                     : '下一个单词'
-                  : '继续练习'}
+                  : '穿插继续，稍后仅重练错项'}
               </Button>
             )}
           </Block>
