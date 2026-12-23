@@ -12,6 +12,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoPlayAudio: true,
   accent: 'en-US',
   debugDayOffset: 0,
+  showStudyCardFirst: true,
+  includeDerivatives: true,
+  includeSynonyms: true,
+  includePhrases: true,
   llm: {
     enabled: false,
     baseUrl: 'https://api.openai.com/v1',

@@ -72,6 +72,10 @@ export interface AppSettings {
   autoPlayAudio: boolean;
   accent: 'en-US' | 'en-GB';
   debugDayOffset: number; // Allows user to simulate +N days to test Ebbinghaus scheduling
+  showStudyCardFirst: boolean; // Preview memory card on first encounter before blind recall
+  includeDerivatives: boolean;
+  includeSynonyms: boolean;
+  includePhrases: boolean;
   llm: LlmConfig;
 }
 

@@ -27,6 +27,75 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   return (
     <div>
+      <BlockTitle>默写模式</BlockTitle>
+      <List strong inset>
+        <ListItem
+          label
+          title="新词先看记忆卡再默写"
+          after={
+            <Toggle
+              component="div"
+              checked={settings.showStudyCardFirst}
+              onChange={() =>
+                onUpdateSettings({
+                  ...settings,
+                  showStudyCardFirst: !settings.showStudyCardFirst,
+                })
+              }
+            />
+          }
+        />
+        <ListItem
+          label
+          title="考察派生词"
+          after={
+            <Toggle
+              component="div"
+              checked={settings.includeDerivatives}
+              onChange={() =>
+                onUpdateSettings({
+                  ...settings,
+                  includeDerivatives: !settings.includeDerivatives,
+                })
+              }
+            />
+          }
+        />
+        <ListItem
+          label
+          title="考察同义词"
+          after={
+            <Toggle
+              component="div"
+              checked={settings.includeSynonyms}
+              onChange={() =>
+                onUpdateSettings({
+                  ...settings,
+                  includeSynonyms: !settings.includeSynonyms,
+                })
+              }
+            />
+          }
+        />
+        <ListItem
+          label
+          title="考察常见词组"
+          after={
+            <Toggle
+              component="div"
+              checked={settings.includePhrases}
+              onChange={() =>
+                onUpdateSettings({
+                  ...settings,
+                  includePhrases: !settings.includePhrases,
+                })
+              }
+            />
+          }
+        />
+      </List>
+      <BlockFooter>关闭记忆卡可直接盲默；按需开关派生词/同义词/词组可调节单题难度。</BlockFooter>
+
       <BlockTitle>发音</BlockTitle>
       <List strong inset>
         <ListItem

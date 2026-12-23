@@ -6,6 +6,7 @@ import {
   Button,
   List,
   ListInput,
+  ListItem,
   Navbar,
   NavbarBackLink,
   Preloader,
@@ -77,8 +78,10 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
     return unpassed.length > 0 ? [...initialPassedWordIds] : [];
   });
 
-  // Tracks already-mastered item keys per word so retries ONLY push missed items!
+  // Tracks already-mastered item keys per word so retries ONLY push missed items
   const [passedItemsByWord, setPassedItemsByWord] = useState<Record<string, string[]>>({});
+  // Tracks which words have been previewed via Study Card in this session
+  const [previewedWordIds, setPreviewedWordIds] = useState<string[]>([]);
 
   const [answers, setAnswers] = useState<Stage1Answers>(EMPTY_ANSWERS);
   const [gradeResult, setGradeResult] = useState<WordGradeResult | null>(null);
@@ -98,44 +101,66 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
     return new Set(passedItemsByWord[currentWord.id] || []);
   }, [currentWord, passedItemsByWord]);
 
+  // Combine mastered keys + user-disabled sections so disabled items are skipped in both UI & grading
+  const effectiveSkipSet = useMemo(() => {
+    const set = new Set<string>(alreadyPassedSet);
+    if (!currentWord) return set;
+    if (!settings.includeDerivatives) {
+      currentWord.derivatives.forEach((_, idx) => set.add(`d-${idx}`));
+    }
+    if (!settings.includeSynonyms) {
+      currentWord.synonyms.forEach((_, idx) => set.add(`s-${idx}`));
+    }
+    if (!settings.includePhrases) {
+      currentWord.phrases.forEach((_, idx) => set.add(`p-${idx}`));
+    }
+    return set;
+  }, [
+    alreadyPassedSet,
+    currentWord,
+    settings.includeDerivatives,
+    settings.includeSynonyms,
+    settings.includePhrases,
+  ]);
+
   const activeMeanings = useMemo(
     () =>
       currentWord
         ? currentWord.meanings
             .map((m, idx) => ({ m, idx, key: `m-${idx}` }))
-            .filter(({ key }) => !alreadyPassedSet.has(key))
+            .filter(({ key }) => !effectiveSkipSet.has(key))
         : [],
-    [currentWord, alreadyPassedSet]
+    [currentWord, effectiveSkipSet]
   );
 
   const activeDerivatives = useMemo(
     () =>
-      currentWord
+      currentWord && settings.includeDerivatives
         ? currentWord.derivatives
             .map((d, idx) => ({ d, idx, key: `d-${idx}` }))
-            .filter(({ key }) => !alreadyPassedSet.has(key))
+            .filter(({ key }) => !effectiveSkipSet.has(key))
         : [],
-    [currentWord, alreadyPassedSet]
+    [currentWord, settings.includeDerivatives, effectiveSkipSet]
   );
 
   const activeSynonyms = useMemo(
     () =>
-      currentWord
+      currentWord && settings.includeSynonyms
         ? currentWord.synonyms
             .map((s, idx) => ({ s, idx, key: `s-${idx}` }))
-            .filter(({ key }) => !alreadyPassedSet.has(key))
+            .filter(({ key }) => !effectiveSkipSet.has(key))
         : [],
-    [currentWord, alreadyPassedSet]
+    [currentWord, settings.includeSynonyms, effectiveSkipSet]
   );
 
   const activePhrases = useMemo(
     () =>
-      currentWord
+      currentWord && settings.includePhrases
         ? currentWord.phrases
             .map((p, idx) => ({ p, idx, key: `p-${idx}` }))
-            .filter(({ key }) => !alreadyPassedSet.has(key))
+            .filter(({ key }) => !effectiveSkipSet.has(key))
         : [],
-    [currentWord, alreadyPassedSet]
+    [currentWord, settings.includePhrases, effectiveSkipSet]
   );
 
   const activeTotalCount =
@@ -143,6 +168,13 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
     activeDerivatives.length +
     activeSynonyms.length +
     activePhrases.length;
+
+  const isPreviewMode = Boolean(
+    currentWord &&
+      settings.showStudyCardFirst &&
+      alreadyPassedSet.size === 0 &&
+      !previewedWordIds.includes(currentWord.id)
+  );
 
   useEffect(() => {
     if (currentWord && settings.autoPlayAudio) {
@@ -198,13 +230,19 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
     );
   }
 
+  const handleStartRecallFromPreview = () => {
+    setPreviewedWordIds((prev) =>
+      prev.includes(currentWord.id) ? prev : [...prev, currentWord.id]
+    );
+  };
+
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (isGrading || gradeResult) return;
     setIsGrading(true);
 
     try {
-      const result = await gradeWord(currentWord, answers, settings.llm, alreadyPassedSet);
+      const result = await gradeWord(currentWord, answers, settings.llm, effectiveSkipSet);
       setGradeResult(result);
 
       if (!result.allCorrect) {
@@ -219,7 +257,6 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
     }
   };
 
-  /** Allow user to manually mark a falsely-rejected answer as correct */
   const handleManualOverride = (key: string) => {
     if (!gradeResult) return;
     const flip = (items: ItemGradeResult[]) =>
@@ -249,10 +286,8 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
   const handleNext = () => {
     if (!gradeResult) return;
 
-    // Record final outcome to progress store
     onWordResult(currentWord.id, gradeResult.allCorrect, gradeResult.errorRate);
 
-    // Collect newly passed item keys for this word
     const newlyPassedKeys = [
       ...gradeResult.meaningResults,
       ...gradeResult.derivativeResults,
@@ -271,7 +306,6 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
       setPassedIds(nextPassed);
       setQueue(rest);
     } else {
-      // Save passed keys so next time ONLY missed items are pushed!
       if (newlyPassedKeys.length > 0) {
         setPassedItemsByWord((prev) => {
           const existing = prev[currentWord.id] || [];
@@ -370,192 +404,251 @@ export const Stage1Study: React.FC<Stage1StudyProps> = ({
           )}
         </Block>
 
-        <form ref={formRef} onSubmit={handleSubmit}>
-          {/* 1. Meanings */}
-          {activeMeanings.length > 0 && (
-            <>
-              <BlockTitle>全词性释义（多义项用逗号隔开）</BlockTitle>
-              <List strong inset>
-                {activeMeanings.map(({ m, idx, key }) => {
-                  const meta = renderItemMeta(key);
-                  return (
-                    <ListInput
-                      key={key}
-                      label={`${m.pos}（共 ${m.definitions.length} 项）`}
-                      type="text"
-                      disabled={Boolean(gradeResult)}
-                      value={answers.meanings[String(idx)] || ''}
-                      onChange={(e) =>
-                        setAnswers((prev) => ({
-                          ...prev,
-                          meanings: { ...prev.meanings, [String(idx)]: e.target.value },
-                        }))
-                      }
-                      placeholder={`输入全部 ${m.definitions.length} 个释义`}
-                      error={meta.error}
-                      info={meta.info}
-                    />
-                  );
-                })}
-              </List>
-            </>
-          )}
+        {/* First-Encounter Memory Preview Card */}
+        {isPreviewMode ? (
+          <div>
+            <BlockTitle>先快速记忆，再进入默写</BlockTitle>
+            <List strong inset>
+              {currentWord.meanings.map((m, idx) => (
+                <ListItem
+                  key={`pm-${idx}`}
+                  title={m.definitions.join('；')}
+                  header={m.pos}
+                />
+              ))}
+            </List>
 
-          {/* 2. Derivatives */}
-          {activeDerivatives.length > 0 && (
-            <>
-              <BlockTitle>派生词释义</BlockTitle>
-              <List strong inset>
-                {activeDerivatives.map(({ d, idx, key }) => {
-                  const meta = renderItemMeta(key);
-                  return (
-                    <ListInput
-                      key={key}
-                      label={`${d.word}${d.pos ? ` (${d.pos})` : ''}`}
-                      type="text"
-                      disabled={Boolean(gradeResult)}
-                      value={answers.derivatives[String(idx)] || ''}
-                      onChange={(e) =>
-                        setAnswers((prev) => ({
-                          ...prev,
-                          derivatives: { ...prev.derivatives, [String(idx)]: e.target.value },
-                        }))
-                      }
-                      placeholder="输入中文释义"
-                      error={meta.error}
-                      info={meta.info}
-                    />
-                  );
-                })}
-              </List>
-            </>
-          )}
-
-          {/* 3. Synonyms */}
-          {activeSynonyms.length > 0 && (
-            <>
-              <BlockTitle>同义词释义</BlockTitle>
-              <List strong inset>
-                {activeSynonyms.map(({ s, idx, key }) => {
-                  const meta = renderItemMeta(key);
-                  return (
-                    <ListInput
-                      key={key}
-                      label={s.word}
-                      type="text"
-                      disabled={Boolean(gradeResult)}
-                      value={answers.synonyms[String(idx)] || ''}
-                      onChange={(e) =>
-                        setAnswers((prev) => ({
-                          ...prev,
-                          synonyms: { ...prev.synonyms, [String(idx)]: e.target.value },
-                        }))
-                      }
-                      placeholder="输入中文释义"
-                      error={meta.error}
-                      info={meta.info}
-                    />
-                  );
-                })}
-              </List>
-            </>
-          )}
-
-          {/* 4. Phrases */}
-          {activePhrases.length > 0 && (
-            <>
-              <BlockTitle>词组释义</BlockTitle>
-              <List strong inset>
-                {activePhrases.map(({ p, idx, key }) => {
-                  const meta = renderItemMeta(key);
-                  return (
-                    <ListInput
-                      key={key}
-                      label={p.phrase}
-                      type="text"
-                      disabled={Boolean(gradeResult)}
-                      value={answers.phrases[String(idx)] || ''}
-                      onChange={(e) =>
-                        setAnswers((prev) => ({
-                          ...prev,
-                          phrases: { ...prev.phrases, [String(idx)]: e.target.value },
-                        }))
-                      }
-                      placeholder="输入词组含义"
-                      error={meta.error}
-                      info={meta.info}
-                    />
-                  );
-                })}
-              </List>
-            </>
-          )}
-
-          {/* Grade Summary */}
-          {gradeResult && (
-            <Block strong inset className="!my-3">
-              <div
-                className={`flex items-start gap-2.5 ${
-                  gradeResult.allCorrect ? 'text-green-600' : 'text-red-500'
-                }`}
-              >
-                {gradeResult.allCorrect ? (
-                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
-                ) : (
-                  <XCircle className="mt-0.5 h-5 w-5 shrink-0" />
-                )}
-                <div className="min-w-0 flex-1 text-sm">
-                  <div className="flex items-center justify-between font-semibold">
-                    <span>
-                      {gradeResult.allCorrect
-                        ? '本词已全部过关'
-                        : `本次答对 ${gradeResult.correctCount}/${gradeResult.totalCount} 项`}
-                    </span>
-                    <span className="text-xs font-normal opacity-65">
-                      {gradeResult.usedLlm ? 'AI 判分' : '本地语义判分'}
-                    </span>
-                  </div>
-                  {requeueHint && <div className="mt-0.5 text-xs">{requeueHint}</div>}
-                </div>
-              </div>
-            </Block>
-          )}
-
-          {/* Actions */}
-          <Block className="space-y-2.5">
-            {!gradeResult ? (
+            {settings.includeDerivatives && currentWord.derivatives.length > 0 && (
               <>
-                <Button large rounded type="submit" disabled={isGrading}>
-                  {isGrading ? <Preloader className="!h-5 !w-5" /> : '提交判分'}
-                </Button>
+                <BlockTitle>派生词</BlockTitle>
+                <List strong inset>
+                  {currentWord.derivatives.map((d, idx) => (
+                    <ListItem
+                      key={`pd-${idx}`}
+                      title={`${d.word}${d.pos ? ` (${d.pos})` : ''}`}
+                      subtitle={d.meaning}
+                    />
+                  ))}
+                </List>
+              </>
+            )}
+
+            {settings.includeSynonyms && currentWord.synonyms.length > 0 && (
+              <>
+                <BlockTitle>同义词</BlockTitle>
+                <List strong inset>
+                  {currentWord.synonyms.map((s, idx) => (
+                    <ListItem key={`ps-${idx}`} title={s.word} subtitle={s.meaning} />
+                  ))}
+                </List>
+              </>
+            )}
+
+            {settings.includePhrases && currentWord.phrases.length > 0 && (
+              <>
+                <BlockTitle>常见词组</BlockTitle>
+                <List strong inset>
+                  {currentWord.phrases.map((p, idx) => (
+                    <ListItem key={`pp-${idx}`} title={p.phrase} subtitle={p.meaning} />
+                  ))}
+                </List>
+              </>
+            )}
+
+            <Block>
+              <Button large rounded onClick={handleStartRecallFromPreview}>
+                记住了，开始默写
+              </Button>
+            </Block>
+          </div>
+        ) : (
+          <form ref={formRef} onSubmit={handleSubmit}>
+            {/* 1. Meanings */}
+            {activeMeanings.length > 0 && (
+              <>
+                <BlockTitle>全词性释义（多义项用逗号隔开）</BlockTitle>
+                <List strong inset>
+                  {activeMeanings.map(({ m, idx, key }) => {
+                    const meta = renderItemMeta(key);
+                    return (
+                      <ListInput
+                        key={key}
+                        label={`${m.pos}（共 ${m.definitions.length} 项）`}
+                        type="text"
+                        disabled={Boolean(gradeResult)}
+                        value={answers.meanings[String(idx)] || ''}
+                        onChange={(e) =>
+                          setAnswers((prev) => ({
+                            ...prev,
+                            meanings: { ...prev.meanings, [String(idx)]: e.target.value },
+                          }))
+                        }
+                        placeholder={`输入全部 ${m.definitions.length} 个释义`}
+                        error={meta.error}
+                        info={meta.info}
+                      />
+                    );
+                  })}
+                </List>
+              </>
+            )}
+
+            {/* 2. Derivatives */}
+            {activeDerivatives.length > 0 && (
+              <>
+                <BlockTitle>派生词释义</BlockTitle>
+                <List strong inset>
+                  {activeDerivatives.map(({ d, idx, key }) => {
+                    const meta = renderItemMeta(key);
+                    return (
+                      <ListInput
+                        key={key}
+                        label={`${d.word}${d.pos ? ` (${d.pos})` : ''}`}
+                        type="text"
+                        disabled={Boolean(gradeResult)}
+                        value={answers.derivatives[String(idx)] || ''}
+                        onChange={(e) =>
+                          setAnswers((prev) => ({
+                            ...prev,
+                            derivatives: { ...prev.derivatives, [String(idx)]: e.target.value },
+                          }))
+                        }
+                        placeholder="输入中文释义"
+                        error={meta.error}
+                        info={meta.info}
+                      />
+                    );
+                  })}
+                </List>
+              </>
+            )}
+
+            {/* 3. Synonyms */}
+            {activeSynonyms.length > 0 && (
+              <>
+                <BlockTitle>同义词释义</BlockTitle>
+                <List strong inset>
+                  {activeSynonyms.map(({ s, idx, key }) => {
+                    const meta = renderItemMeta(key);
+                    return (
+                      <ListInput
+                        key={key}
+                        label={s.word}
+                        type="text"
+                        disabled={Boolean(gradeResult)}
+                        value={answers.synonyms[String(idx)] || ''}
+                        onChange={(e) =>
+                          setAnswers((prev) => ({
+                            ...prev,
+                            synonyms: { ...prev.synonyms, [String(idx)]: e.target.value },
+                          }))
+                        }
+                        placeholder="输入中文释义"
+                        error={meta.error}
+                        info={meta.info}
+                      />
+                    );
+                  })}
+                </List>
+              </>
+            )}
+
+            {/* 4. Phrases */}
+            {activePhrases.length > 0 && (
+              <>
+                <BlockTitle>词组释义</BlockTitle>
+                <List strong inset>
+                  {activePhrases.map(({ p, idx, key }) => {
+                    const meta = renderItemMeta(key);
+                    return (
+                      <ListInput
+                        key={key}
+                        label={p.phrase}
+                        type="text"
+                        disabled={Boolean(gradeResult)}
+                        value={answers.phrases[String(idx)] || ''}
+                        onChange={(e) =>
+                          setAnswers((prev) => ({
+                            ...prev,
+                            phrases: { ...prev.phrases, [String(idx)]: e.target.value },
+                          }))
+                        }
+                        placeholder="输入词组含义"
+                        error={meta.error}
+                        info={meta.info}
+                      />
+                    );
+                  })}
+                </List>
+              </>
+            )}
+
+            {/* Grade Summary */}
+            {gradeResult && (
+              <Block strong inset className="!my-3">
+                <div
+                  className={`flex items-start gap-2.5 ${
+                    gradeResult.allCorrect ? 'text-green-600' : 'text-red-500'
+                  }`}
+                >
+                  {gradeResult.allCorrect ? (
+                    <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
+                  ) : (
+                    <XCircle className="mt-0.5 h-5 w-5 shrink-0" />
+                  )}
+                  <div className="min-w-0 flex-1 text-sm">
+                    <div className="flex items-center justify-between font-semibold">
+                      <span>
+                        {gradeResult.allCorrect
+                          ? '本词已全部过关'
+                          : `本次答对 ${gradeResult.correctCount}/${gradeResult.totalCount} 项`}
+                      </span>
+                      <span className="text-xs font-normal opacity-65">
+                        {gradeResult.usedLlm ? 'AI 判分' : '本地语义判分'}
+                      </span>
+                    </div>
+                    {requeueHint && <div className="mt-0.5 text-xs">{requeueHint}</div>}
+                  </div>
+                </div>
+              </Block>
+            )}
+
+            {/* Actions */}
+            <Block className="space-y-2.5">
+              {!gradeResult ? (
+                <>
+                  <Button large rounded type="submit" disabled={isGrading}>
+                    {isGrading ? <Preloader className="!h-5 !w-5" /> : '提交判分'}
+                  </Button>
+                  <Button
+                    large
+                    rounded
+                    clear
+                    type="button"
+                    disabled={isGrading}
+                    onClick={() => handleSubmit()}
+                  >
+                    不会，直接看答案
+                  </Button>
+                </>
+              ) : (
                 <Button
                   large
                   rounded
-                  clear
                   type="button"
-                  disabled={isGrading}
-                  onClick={() => handleSubmit()}
+                  colors={gradeResult.allCorrect ? { fillBgIos: 'bg-green-500' } : undefined}
+                  onClick={handleNext}
                 >
-                  不会，直接看答案
+                  {gradeResult.allCorrect
+                    ? queue.length === 1
+                      ? '完成阶段一'
+                      : '下一个单词'
+                    : '穿插继续，稍后仅重练错项'}
                 </Button>
-              </>
-            ) : (
-              <Button
-                large
-                rounded
-                type="button"
-                colors={gradeResult.allCorrect ? { fillBgIos: 'bg-green-500' } : undefined}
-                onClick={handleNext}
-              >
-                {gradeResult.allCorrect
-                  ? queue.length === 1
-                    ? '完成阶段一'
-                    : '下一个单词'
-                  : '穿插继续，稍后仅重练错项'}
-              </Button>
-            )}
-          </Block>
-        </form>
+              )}
+            </Block>
+          </form>
+        )}
       </div>
     </>
   );
